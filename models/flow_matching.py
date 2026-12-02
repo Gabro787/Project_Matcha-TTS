@@ -32,3 +32,34 @@ def compute_ot_cfm(x0, x1, t, sigma_min=1e-4):
     u = x1 - (1 - sigma_min) * x0
 
     return xt, u
+
+
+def compute_cfm_loss(u_pred, u, mask):
+    """
+    Compute the masked CFM loss.
+
+    Args:
+        u_pred: Predicted velocity (B, M, T).
+        u: Target velocity (B, M, T).
+        mask: Valid time frames (B, 1, T).
+
+    Returns:
+        loss: Scalar loss.
+    """
+
+    # Get the input dimensions
+    B, M, T = u.shape
+
+    # Compute the squared error
+    error = (u - u_pred) ** 2
+
+    # Apply the mask
+    masked_error = mask * error
+
+    # Count the valid values
+    val_num = masked_error.sum()
+    valid = mask.sum()
+    val_den = M * valid
+    # Compute the loss
+    loss = val_num / val_den
+    return loss
