@@ -1,5 +1,5 @@
 import torch
-from models.flow_matching import compute_ot_cfm, compute_cfm_loss
+from models.flow_matching import compute_ot_cfm, compute_cfm_loss, euler_solver
 
 
 def test_output_shapes():
@@ -192,3 +192,80 @@ def test_cfm_loss_gradient():
 
     # Compare the gradients
     assert torch.allclose(u_pred.grad, expected)
+
+
+def test_euler_output_shape():
+    B, M, T = 4, 80, 128
+
+    x0 = torch.randn(B, M, T)
+    mu = torch.randn(B, M, T)
+    mask = torch.ones(B, 1, T)
+
+    def model(x, t, mu, mask):
+        return torch.ones_like(x)
+
+    x = euler_solver(model, x0, mu, mask, 10)
+
+    assert x.shape == x0.shape
+
+def test_euler_constant_velocity():
+    B, M, T = 4, 80, 128
+
+    x0 = torch.randn(B, M, T)
+    mu = torch.zeros_like(x0)
+    mask = torch.ones(B, 1, T)
+
+    def model(x, t, mu, mask):
+        return torch.full_like(x, 3.0)
+
+    x = euler_solver(model, x0, mu, mask, 10)
+
+    expected = x0 + 3.0
+
+    assert torch.allclose(x, expected, atol=1e-5)
+
+
+def test_euler_zero_velocity():
+    B, M, T = 4, 80, 128
+
+    x0 = torch.randn(B, M, T)
+    mu = torch.zeros_like(x0)
+    mask = torch.ones(B, 1, T)
+
+    def model(x, t, mu, mask):
+        return torch.zeros_like(x)
+
+    x = euler_solver(model, x0, mu, mask, 10)
+
+    assert torch.allclose(x, x0)
+
+
+def test_euler_time_dependent_velocity():
+    x0 = torch.full((1, 1, 1), 2.0)
+    mu = torch.zeros_like(x0)
+    mask = torch.ones(1, 1, 1)
+
+    def model(x, t, mu, mask):
+        v = 4 * t.reshape(-1, 1, 1)
+        return v.expand_as(x)
+
+    x = euler_solver(model, x0, mu, mask, 10)
+
+    expected = torch.full_like(x0, 3.8)
+
+    assert torch.allclose(x, expected, atol=1e-5)
+
+
+def test_euler_padding():
+    x0 = torch.tensor([[[2., 4., 0., 0.]]])
+    mu = torch.zeros_like(x0)
+    mask = torch.tensor([[[1., 1., 0., 0.]]])
+
+    def model(x, t, mu, mask):
+        return torch.tensor([[[4., 8., 10., 20.]]])
+
+    x = euler_solver(model, x0, mu, mask, 4)
+
+    expected = torch.tensor([[[6., 12., 0., 0.]]])
+
+    assert torch.allclose(x, expected)

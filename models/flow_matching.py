@@ -63,3 +63,50 @@ def compute_cfm_loss(u_pred, u, mask):
     # Compute the loss
     loss = val_num / val_den
     return loss
+
+@torch.no_grad()
+def euler_solver(model, x0, mu, mask, n_steps):
+    """
+    Solve the flow matching ODE using Euler integration.
+
+    Args:
+        model: Neural network predicting the velocity.
+        x0: Initial Gaussian noise (B, M, T).
+        mu: Text conditioning (B, M, T).
+        mask: Valid frame mask (B, 1, T).
+        n_steps: Number of integration steps.
+
+    Returns:
+        x: Generated mel-spectrogram (B, M, T).
+    """
+    if n_steps <= 0:
+        raise ValueError("n_steps must be positive")
+
+    B, M, T = x0.shape
+
+    # Initialize the state and ignore padding
+    x = x0 * mask
+
+    # Compute the time step
+    dt = 1.0 / n_steps
+
+    for i in range(n_steps):
+
+        # Compute the current time
+        t = torch.full(
+            (B,),
+            i * dt,
+            device=x.device,
+            dtype=x.dtype
+        )
+
+        # Predict the velocity
+        v = model(x, t, mu, mask)
+
+        # Update the current state
+        x = x + dt * v
+
+        # Keep padding frames equal to zero
+        x = x * mask
+
+    return x
