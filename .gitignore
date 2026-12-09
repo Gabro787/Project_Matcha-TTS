@@ -1,0 +1,16 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+datasets/
+cache/
+runs/
+external/
+checkpoints/
+benchmark_outputs/
+*.pt
+*.ckpt
+*.wav
+*.tar.bz2

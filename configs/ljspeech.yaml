@@ -1,0 +1,53 @@
+# Chemins relatifs à la racine du dépôt. Sources : docs/REFERENCE.md.
+seed: 1234
+audio:
+  sample_rate: 22050
+  n_fft: 1024
+  win_length: 1024
+  hop_length: 256
+  n_mels: 80
+  f_min: 0
+  f_max: 8000
+  mel_mean: -5.536622
+  mel_std: 2.116101
+data:
+  root: datasets/LJSpeech-1.1
+  train: filelists/train.txt
+  val: filelists/val.txt
+  test: filelists/test.txt
+  cache_dir: cache/mels
+model:
+  sigma_min: 0.0001
+  encoder:
+    vocab_size: 178
+    channels: 192
+    n_mels: 80
+    filter_channels: 768
+    num_heads: 2
+    num_layers: 6
+    kernel_size: 3
+    dropout: 0.1
+    duration_filter_channels: 256
+    duration_kernel_size: 3
+    duration_dropout: 0.1
+    use_prenet: true
+  decoder:
+    # À confirmer avec le responsable lot 2 quand son U-Net sera disponible.
+    # Contrat obligatoire : forward(x_t, t, mu, mask) -> vitesse [B,80,T].
+    target: models.decoder:Decoder
+    kwargs: {}
+optimizer:
+  lr: 0.0001
+  weight_decay: 0.0
+train:
+  device: cuda
+  batch_size: 32
+  num_workers: 4
+  max_updates: 500000
+  amp: true
+  deterministic: false
+  grad_clip: 5.0
+  validate_every: 1000
+  checkpoint_every: 1000
+  log_every: 10
+  output_dir: runs/ljspeech
