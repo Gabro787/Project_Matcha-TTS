@@ -1,212 +1,112 @@
+"""U-Net conditionnel de Matcha-TTS : deux descentes, deux blocs centraux, deux remontées."""
 import torch
-import torch.nn as nn
-import torch.nn.functional as F
+from torch import nn
 
-from models.blocks import (
-    TimeEmbedding,
-    ResidualBlock,
-    TransformerBlock,
-    ConvBlock
-)
+from models.blocks import ConvBlock, ResidualBlock, TimeEmbedding, TransformerBlock
 
 
 class Downsample(nn.Module):
-    """Reduce the temporal resolution."""
+    """Réduit la résolution temporelle par convolution."""
 
     def __init__(self, in_channels, out_channels):
+        """Crée une convolution de pas 2."""
         super().__init__()
-
-        self.conv = nn.Conv1d(
-            in_channels,
-            out_channels,
-            kernel_size=3,
-            stride=2,
-            padding=1
-        )
+        self.conv = nn.Conv1d(in_channels, out_channels, 3, stride=2, padding=1)
 
     def forward(self, x, mask):
-        x = self.conv(x * mask)
-
-        mask = mask[:, :, ::2]
-
-        return x * mask, mask
+        """Retourne les caractéristiques et le masque à demi-résolution."""
+        reduced = self.conv(x * mask)
+        reduced_mask = mask[:, :, ::2]
+        return reduced * reduced_mask, reduced_mask
 
 
 class Upsample(nn.Module):
-    """Increase the temporal resolution."""
+    """Restaure la résolution de la connexion de saut."""
 
     def __init__(self, in_channels, out_channels):
+        """Crée la convolution transposée de pas 2."""
         super().__init__()
-
-        self.conv = nn.ConvTranspose1d(
-            in_channels,
-            out_channels,
-            kernel_size=4,
-            stride=2,
-            padding=1
-        )
+        self.conv = nn.ConvTranspose1d(in_channels, out_channels, 4, stride=2, padding=1)
 
     def forward(self, x, mask, target_length):
-        x = self.conv(x * mask)
-
-        # Match the skip connection length
-        x = x[:, :, :target_length]
-
-        return x
+        """Retire la trame excédentaire si la longueur initiale était impaire."""
+        return self.conv(x * mask)[:, :, :target_length]
 
 
 class Decoder(nn.Module):
-    """Conditional U-Net for flow matching."""
+    """Prédit la vitesse du flot à partir de x, du temps et de la moyenne alignée."""
 
     def __init__(
-        self,
-        mel_dim=80,
-        channels=(128, 256, 256),
-        time_dim=256,
-        num_heads=2,
-        groups=8
+        self, mel_dim=80, channels=(256, 256), time_dim=1024,
+        num_heads=2, groups=8, head_dim=64, dropout=0.05,
     ):
+        """Construit les six blocs du U-Net et leurs projections."""
         super().__init__()
+        c1, c2 = channels
+        attention = dict(num_heads=num_heads, head_dim=head_dim, dropout=dropout)
+        self.time_embedding = TimeEmbedding(2 * mel_dim, time_dim)
 
-        c1, c2, c3 = channels
+        # Seule la première transition descendante réduit la longueur.
+        self.down_block1 = ResidualBlock(2 * mel_dim, c1, time_dim, groups)
+        self.down_attention1 = TransformerBlock(c1, **attention)
+        self.downsample1 = Downsample(c1, c1)
+        self.down_block2 = ResidualBlock(c1, c2, time_dim, groups)
+        self.down_attention2 = TransformerBlock(c2, **attention)
+        self.down_transition = nn.Conv1d(c2, c2, 3, padding=1)
 
-        self.time_embedding = TimeEmbedding(
-            c1, time_dim
-        )
+        self.mid_block1 = ResidualBlock(c2, c2, time_dim, groups)
+        self.mid_attention1 = TransformerBlock(c2, **attention)
+        self.mid_block2 = ResidualBlock(c2, c2, time_dim, groups)
+        self.mid_attention2 = TransformerBlock(c2, **attention)
 
-        # First encoder level
-        self.down_block1 = ResidualBlock(
-            2 * mel_dim, c1, time_dim, groups
-        )
+        # La concaténation avec chaque connexion de saut double les canaux.
+        self.up_block1 = ResidualBlock(2 * c2, c1, time_dim, groups)
+        self.up_attention1 = TransformerBlock(c1, **attention)
+        self.upsample = Upsample(c1, c1)
+        self.up_block2 = ResidualBlock(2 * c1, c1, time_dim, groups)
+        self.up_attention2 = TransformerBlock(c1, **attention)
+        self.up_transition = nn.Conv1d(c1, c1, 3, padding=1)
 
-        self.down_attention1 = TransformerBlock(
-            c1, num_heads
-        )
+        self.final_block = ConvBlock(c1, c1, groups)
+        self.output_projection = nn.Conv1d(c1, mel_dim, 1)
+        self.apply(self._init_weights)
 
-        self.downsample1 = Downsample(c1, c2)
-
-        # Second encoder level
-        self.down_block2 = ResidualBlock(
-            c2, c2, time_dim, groups
-        )
-
-        self.down_attention2 = TransformerBlock(
-            c2, num_heads
-        )
-
-        self.downsample2 = Downsample(c2, c3)
-
-        # Middle blocks
-        self.mid_block1 = ResidualBlock(
-            c3, c3, time_dim, groups
-        )
-
-        self.mid_attention1 = TransformerBlock(
-            c3, num_heads
-        )
-
-        self.mid_block2 = ResidualBlock(
-            c3, c3, time_dim, groups
-        )
-
-        self.mid_attention2 = TransformerBlock(
-            c3, num_heads
-        )
-
-        # First decoder level
-        self.upsample1 = Upsample(c3, c2)
-
-        self.up_block1 = ResidualBlock(
-            2 * c2, c2, time_dim, groups
-        )
-
-        self.up_attention1 = TransformerBlock(
-            c2, num_heads
-        )
-
-        # Second decoder level
-        self.upsample2 = Upsample(c2, c1)
-
-        self.up_block2 = ResidualBlock(
-            2 * c1, c1, time_dim, groups
-        )
-
-        self.up_attention2 = TransformerBlock(
-            c1, num_heads
-        )
-
-        # Output projection
-        self.final_block = ConvBlock(
-            c1, c1, groups
-        )
-
-        self.output_projection = nn.Conv1d(
-            c1, mel_dim, kernel_size=1
-        )
+    @staticmethod
+    def _init_weights(layer):
+        """Initialise les projections, les convolutions et les normalisations."""
+        if isinstance(layer, (nn.Conv1d, nn.Linear)):
+            nn.init.kaiming_normal_(layer.weight, nonlinearity="relu")
+            if layer.bias is not None:
+                nn.init.zeros_(layer.bias)
+        elif isinstance(layer, nn.GroupNorm):
+            nn.init.ones_(layer.weight)
+            nn.init.zeros_(layer.bias)
 
     def forward(self, x, t, mu, mask):
-        """
-        Args:
-            x: Current state (B, M, T).
-            t: Flow matching time (B,).
-            mu: Text conditioning (B, M, T).
-            mask: Valid frame mask (B, 1, T).
-
-        Returns:
-            velocity: Predicted velocity (B, M, T).
-        """
-
-        # Convert time into an embedding
+        """Reçoit x et mu [B,M,T], t [B], mask [B,1,T] et renvoie la vitesse [B,M,T]."""
         time_emb = self.time_embedding(t)
+        h = torch.cat([x, mu], dim=1) * mask
 
-        # Combine the state and text conditioning
-        h = torch.cat([x, mu], dim=1)
-        h = h * mask
-
-        # First encoder level
         h = self.down_block1(h, time_emb, mask)
-        h = self.down_attention1(h, mask)
+        skip1 = self.down_attention1(h, mask)
+        h, mask2 = self.downsample1(skip1, mask)
 
-        skip1 = h
-        mask1 = mask
-
-        h, mask2 = self.downsample1(h, mask1)
-
-        # Second encoder level
         h = self.down_block2(h, time_emb, mask2)
-        h = self.down_attention2(h, mask2)
+        skip2 = self.down_attention2(h, mask2)
+        h = self.down_transition(skip2 * mask2)
 
-        skip2 = h
+        h = self.mid_block1(h, time_emb, mask2)
+        h = self.mid_attention1(h, mask2)
+        h = self.mid_block2(h, time_emb, mask2)
+        h = self.mid_attention2(h, mask2)
 
-        h, mask3 = self.downsample2(h, mask2)
-
-        # Middle blocks
-        h = self.mid_block1(h, time_emb, mask3)
-        h = self.mid_attention1(h, mask3)
-
-        h = self.mid_block2(h, time_emb, mask3)
-        h = self.mid_attention2(h, mask3)
-
-        # First decoder level
-        h = self.upsample1(
-            h, mask3, skip2.shape[-1]
-        )
-
-        h = torch.cat([h, skip2], dim=1)
-        h = self.up_block1(h, time_emb, mask2)
+        # Les deux sauts rejoignent la remontée à leur résolution respective.
+        h = self.up_block1(torch.cat([h, skip2], dim=1), time_emb, mask2)
         h = self.up_attention1(h, mask2)
+        h = self.upsample(h, mask2, skip1.size(-1))
 
-        # Second decoder level
-        h = self.upsample2(
-            h, mask2, skip1.shape[-1]
-        )
-
-        h = torch.cat([h, skip1], dim=1)
-        h = self.up_block2(h, time_emb, mask1)
-        h = self.up_attention2(h, mask1)
-
-        # Predict the velocity
-        h = self.final_block(h, mask1)
-        velocity = self.output_projection(h)
-
-        return velocity * mask1
+        h = self.up_block2(torch.cat([h, skip1], dim=1), time_emb, mask)
+        h = self.up_attention2(h, mask)
+        h = self.up_transition(h * mask)
+        h = self.final_block(h, mask)
+        return self.output_projection(h) * mask

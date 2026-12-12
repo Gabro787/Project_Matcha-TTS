@@ -51,14 +51,15 @@ def compute_cfm_loss(u_pred, u, mask):
     B, M, T = u.shape
 
     # Compute the squared error
-    error = (u - u_pred) ** 2
+    # Accumulation en float32 pour éviter les débordements en précision mixte.
+    error = (u.float() - u_pred.float()).square()
 
     # Apply the mask
     masked_error = mask * error
 
     # Count the valid values
     val_num = masked_error.sum()
-    valid = mask.sum()
+    valid = mask.float().sum()
     val_den = M * valid
     # Compute the loss
     loss = val_num / val_den

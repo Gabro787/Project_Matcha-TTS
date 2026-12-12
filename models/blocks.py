@@ -7,6 +7,7 @@ class SinusoidalTimeEmbedding(nn.Module):
     """Create sinusoidal embeddings for flow matching time."""
 
     def __init__(self, dim):
+        """Vérifie que la dimension permet des paires sinus et cosinus."""
         super().__init__()
 
         if dim < 4 or dim % 2 != 0:
@@ -15,6 +16,7 @@ class SinusoidalTimeEmbedding(nn.Module):
         self.dim = dim
 
     def forward(self, t):
+        """Transforme les temps [B] en vecteurs sinusoïdaux [B, dim]."""
         half_dim = self.dim // 2
 
         frequencies = torch.exp(
@@ -36,6 +38,7 @@ class TimeEmbedding(nn.Module):
     """Project the sinusoidal time embedding."""
 
     def __init__(self, dim, output_dim):
+        """Crée la projection temporelle à deux couches."""
         super().__init__()
 
         self.embedding = SinusoidalTimeEmbedding(dim)
@@ -47,6 +50,7 @@ class TimeEmbedding(nn.Module):
         )
 
     def forward(self, t):
+        """Projette le temps dans la dimension des blocs résiduels."""
         return self.mlp(self.embedding(t))
 
 
@@ -54,12 +58,14 @@ class SnakeBeta(nn.Module):
     """Periodic activation with trainable parameters."""
 
     def __init__(self, channels):
+        """Initialise une fréquence et une amplitude apprises par canal."""
         super().__init__()
 
         self.alpha = nn.Parameter(torch.zeros(channels))
         self.beta = nn.Parameter(torch.zeros(channels))
 
     def forward(self, x):
+        """Applique la transformation périodique sur [B, C, T]."""
         alpha = self.alpha.exp().reshape(1, -1, 1)
         beta = self.beta.exp().reshape(1, -1, 1)
 
@@ -70,6 +76,7 @@ class ConvBlock(nn.Module):
     """Masked one-dimensional convolution block."""
 
     def __init__(self, in_channels, out_channels, groups=8):
+        """Associe convolution, normalisation de groupe et activation Mish."""
         super().__init__()
 
         self.conv = nn.Conv1d(
@@ -83,6 +90,7 @@ class ConvBlock(nn.Module):
         self.activation = nn.Mish()
 
     def forward(self, x, mask):
+        """Masque les trames de padding avant et après le bloc."""
         x = self.conv(x * mask)
         x = self.norm(x)
         x = self.activation(x)
@@ -100,6 +108,7 @@ class ResidualBlock(nn.Module):
         time_dim,
         groups=8
     ):
+        """Crée les deux convolutions et les projections temporelle et résiduelle."""
         super().__init__()
 
         self.block1 = ConvBlock(
@@ -115,14 +124,11 @@ class ResidualBlock(nn.Module):
             nn.Linear(time_dim, out_channels)
         )
 
-        if in_channels != out_channels:
-            self.residual = nn.Conv1d(
-                in_channels, out_channels, kernel_size=1
-            )
-        else:
-            self.residual = nn.Identity()
+        # La branche résiduelle reste apprise même à largeur constante.
+        self.residual = nn.Conv1d(in_channels, out_channels, 1)
 
     def forward(self, x, time_embedding, mask):
+        """Injecte le temps entre les convolutions et ajoute le résidu."""
         residual = self.residual(x * mask)
 
         h = self.block1(x, mask)
@@ -138,36 +144,27 @@ class ResidualBlock(nn.Module):
 class SelfAttention(nn.Module):
     """Multi-head self-attention over audio frames."""
 
-    def __init__(self, channels, num_heads=2):
+    def __init__(self, channels, num_heads=2, head_dim=64, dropout=0.05):
+        """Projette les canaux vers des têtes de largeur indépendante."""
         super().__init__()
-
-        self.attention = nn.MultiheadAttention(
-            embed_dim=channels,
-            num_heads=num_heads,
-            batch_first=True
-        )
+        self.num_heads = num_heads
+        self.head_dim = head_dim
+        width = num_heads * head_dim
+        self.qkv = nn.Linear(channels, 3 * width, bias=False)
+        self.output = nn.Sequential(nn.Linear(width, channels), nn.Dropout(dropout))
 
     def forward(self, x, mask):
-        # Convert (B, C, T) to (B, T, C)
-        h = x.transpose(1, 2)
-
-        # True values indicate padding
-        padding_mask = ~mask.squeeze(1).bool()
-
-        # Avoid fully masked attention rows
-        safe_mask = padding_mask.clone()
-        safe_mask[:, 0] = (
-            safe_mask[:, 0] & ~padding_mask.all(dim=1)
+        """Calcule l'attention entre trames valides et conserve [B, C, T]."""
+        batch, _, frames = x.shape
+        projected = self.qkv(x.transpose(1, 2))
+        heads = projected.reshape(batch, frames, 3, self.num_heads, self.head_dim)
+        q, k, v = heads.permute(2, 0, 3, 1, 4).unbind(0)
+        valid = mask.unsqueeze(2).bool()
+        attended = torch.nn.functional.scaled_dot_product_attention(
+            q, k, v, attn_mask=valid
         )
-
-        h, _ = self.attention(
-            h, h, h,
-            key_padding_mask=safe_mask,
-            need_weights=False
-        )
-
-        # Convert back to (B, C, T)
-        return h.transpose(1, 2) * mask
+        merged = attended.transpose(1, 2).reshape(batch, frames, -1)
+        return self.output(merged).transpose(1, 2) * mask
 
 
 class TransformerBlock(nn.Module):
@@ -178,8 +175,10 @@ class TransformerBlock(nn.Module):
         channels,
         num_heads=2,
         expansion=4,
-        dropout=0.0
+        dropout=0.05,
+        head_dim=64
     ):
+        """Initialise attention et feed-forward avec activation SnakeBeta."""
         super().__init__()
 
         hidden_dim = channels * expansion
@@ -188,7 +187,7 @@ class TransformerBlock(nn.Module):
         self.norm2 = nn.LayerNorm(channels)
 
         self.attention = SelfAttention(
-            channels, num_heads
+            channels, num_heads, head_dim, dropout
         )
 
         self.feed_forward = nn.Sequential(
@@ -200,6 +199,7 @@ class TransformerBlock(nn.Module):
 
     def forward(self, x, mask):
         # Attention with residual connection
+        """Applique les deux sous-blocs avec normalisation et résidu."""
         h = self.norm1(x.transpose(1, 2))
         h = h.transpose(1, 2)
 

@@ -96,5 +96,6 @@ def test_validation_restores_rng_and_mode():
 
 def test_missing_dependencies_are_explicit(corpus):
     from models.matcha import build_model
-    with pytest.raises(RuntimeError, match='branches|Décodeur'):
+    corpus['model']['decoder']['target'] = 'models.decoder:MissingDecoder'
+    with pytest.raises(RuntimeError, match='Décodeur'):
         build_model(corpus['model'])

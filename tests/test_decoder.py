@@ -10,7 +10,7 @@ from models.decoder import (
 def create_decoder():
     return Decoder(
         mel_dim=80,
-        channels=(32, 64, 64),
+        channels=(32, 64),
         time_dim=128,
         num_heads=2
     )

@@ -16,11 +16,14 @@ class ConditionalFlowMatching(nn.Module):
     def __init__(
         self,
         mel_dim=80,
-        channels=(128, 256, 256),
-        time_dim=256,
+        channels=(256, 256),
+        time_dim=1024,
         num_heads=2,
-        sigma_min=1e-4
+        sigma_min=1e-4,
+        head_dim=64,
+        dropout=0.05,
     ):
+        """Configure le U-Net utilisé pour la perte et la synthèse."""
         super().__init__()
 
         self.sigma_min = sigma_min
@@ -29,7 +32,9 @@ class ConditionalFlowMatching(nn.Module):
             mel_dim=mel_dim,
             channels=channels,
             time_dim=time_dim,
-            num_heads=num_heads
+            num_heads=num_heads,
+            head_dim=head_dim,
+            dropout=dropout,
         )
 
     def compute_loss(self, x1, mu, mask):
@@ -79,6 +84,7 @@ class ConditionalFlowMatching(nn.Module):
         return loss
 
     def forward(self, x1, mu, mask):
+        """Renvoie la perte OT-CFM sur les trames valides."""
         return self.compute_loss(x1, mu, mask)
 
     @torch.no_grad()

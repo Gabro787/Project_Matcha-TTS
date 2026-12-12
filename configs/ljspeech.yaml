@@ -32,10 +32,14 @@ model:
     duration_dropout: 0.1
     use_prenet: true
   decoder:
-    # À confirmer avec le responsable lot 2 quand son U-Net sera disponible.
-    # Contrat obligatoire : forward(x_t, t, mu, mask) -> vitesse [B,80,T].
     target: models.decoder:Decoder
-    kwargs: {}
+    kwargs:
+      mel_dim: 80
+      channels: [256, 256]
+      time_dim: 1024
+      num_heads: 2
+      head_dim: 64
+      dropout: 0.05
 optimizer:
   lr: 0.0001
   weight_decay: 0.0

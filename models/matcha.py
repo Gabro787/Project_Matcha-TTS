@@ -1,19 +1,22 @@
-"""Assemblage du lot 3 ; aucun décodeur de remplacement en production."""
+"""Modèle acoustique mono-locuteur : encodeur, MAS et décodeur OT-CFM."""
 from importlib import import_module
 
 import torch
+from models.text_encoder import TextEncoder
+from models.alignment import align_for_training, expand_for_synthesis
+from models.flow_matching import compute_ot_cfm, compute_cfm_loss, euler_solver
 from torch import nn
 
 
 class MatchaTTS(nn.Module):
     def __init__(self, encoder, decoder, sigma_min=1e-4):
+        """Associe les réseaux de texte et de prédiction de vitesse."""
         super().__init__()
         self.encoder, self.decoder = encoder, decoder
         self.sigma_min = sigma_min
 
     def forward(self, x, x_lengths, y, y_lengths):
-        from models.alignment import align_for_training
-        from models.flow_matching import compute_ot_cfm, compute_cfm_loss
+        """Calcule les pertes de durée, de prior et de flow matching."""
         mu, log_durations, text_mask = self.encoder(x, x_lengths)
         aligned = align_for_training(mu, log_durations, text_mask, x_lengths, y, y_lengths)
         mask, mu_y = aligned['mel_mask'], aligned['mu']
@@ -29,8 +32,7 @@ class MatchaTTS(nn.Module):
 
     @torch.inference_mode()
     def synthesize(self, x, x_lengths, n_steps=10, temperature=0.667, length_scale=1.0):
-        from models.alignment import expand_for_synthesis
-        from models.flow_matching import euler_solver
+        """Génère les mels normalisés et renvoie leurs longueurs hors padding."""
         if temperature < 0 or n_steps <= 0 or int(n_steps) != n_steps:
             raise ValueError('temperature >= 0 et n_steps entier positif requis.')
         mu, durations, mask = self.encoder(x, x_lengths)
@@ -40,18 +42,13 @@ class MatchaTTS(nn.Module):
 
 
 def build_model(config):
-    try:
-        from models.text_encoder import TextEncoder
-        import_module('models.alignment')
-        import_module('models.flow_matching')
-    except ModuleNotFoundError as exc:
-        raise RuntimeError('Fusionner les branches feature/text-alignment et feature/decoder-flow pour utiliser le modèle complet.') from exc
+    """Construit les deux réseaux à partir de la section model du YAML."""
     target = config['decoder']['target']
     module, name = target.split(':')
     try:
         decoder_class = getattr(import_module(module), name)
     except (ModuleNotFoundError, AttributeError) as exc:
-        raise RuntimeError(f'Décodeur {target} absent. Le lot 2 doit fournir son U-Net ; ajuster model.decoder dans la configuration.') from exc
+        raise RuntimeError(f'Décodeur {target} absent. Vérifier model.decoder.target dans la configuration.') from exc
     return MatchaTTS(TextEncoder(**config['encoder']),
                      decoder_class(**config['decoder'].get('kwargs', {})),
                      config.get('sigma_min', 1e-4))

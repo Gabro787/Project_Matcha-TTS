@@ -58,8 +58,6 @@ def maximum_path(scores, text_lengths, mel_lengths):
     return paths.to(device=scores.device, dtype=scores.dtype)
 
 
-
-
 def align_for_training(
     mu, log_durations, text_mask, text_lengths, mel, mel_lengths
 ):
@@ -84,8 +82,8 @@ def align_for_training(
         positions[None, :] < mel_lengths.to(mel.device)[:, None]
     ).unsqueeze(1).to(mu.dtype)
 
-    # La recherche discrète ne doit pas construire de graphe de gradients.
-    with torch.no_grad():
+    # Calcul des scores en float32, même sous AMP ; le chemin reste discret.
+    with torch.no_grad(), torch.autocast(device_type=mu.device.type, enabled=False):
         mu_float = mu.float()
         mel_float = mel.float()
 
@@ -104,23 +102,23 @@ def align_for_training(
             scores, text_lengths, mel_lengths
         ).to(mu.dtype)
 
-        target_durations = alignment.sum(dim=-1).unsqueeze(1)
+        target_durations = alignment.float().sum(dim=-1).unsqueeze(1)
         target_log_durations = (
             torch.log(target_durations + 1e-8) * text_mask
         )
 
     duration_loss = (
         (log_durations - target_log_durations).square() * text_mask
-    ).sum() / text_mask.sum()
+    ).sum() / text_mask.float().sum()
 
     # Important : cette multiplication reste dans le graphe de gradients.
     expanded_mu = torch.matmul(mu, alignment)
 
     prior_loss = (
         0.5
-        * ((mel - expanded_mu).square() + math.log(2 * math.pi))
+        * ((mel.float() - expanded_mu.float()).square() + math.log(2 * math.pi))
         * mel_mask
-    ).sum() / (mel_mask.sum() * n_mels)
+    ).sum() / (mel_mask.float().sum() * n_mels)
 
     return {
         "alignment": alignment,
