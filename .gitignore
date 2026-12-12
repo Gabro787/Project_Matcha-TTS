@@ -2,10 +2,11 @@
 .venv/
 venv/
 
-# Cache Python
+# Cache Python et Jupyter
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.ipynb_checkpoints/
 
 # Système
 .DS_Store
@@ -20,6 +21,7 @@ benchmark_outputs/
 
 # Poids des modèles
 *.pt
+*.pth
 *.ckpt
 
 # Fichiers audio et archives
