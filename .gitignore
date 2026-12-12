@@ -1,16 +1,27 @@
+# Environnements virtuels
 .venv/
 venv/
+
+# Cache Python
 __pycache__/
 *.py[cod]
 .pytest_cache/
+
+# Système
 .DS_Store
+
+# Données et résultats
 datasets/
 cache/
 runs/
 external/
 checkpoints/
 benchmark_outputs/
+
+# Poids des modèles
 *.pt
 *.ckpt
+
+# Fichiers audio et archives
 *.wav
 *.tar.bz2
